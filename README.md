@@ -25,7 +25,18 @@ jobs:
           coverage-threshold: 80
 ```
 
-On pull requests, the action will run `mix test --cover`, parse the output, and post or update a single comment with the test summary and coverage table. The job fails if tests fail or coverage is below the threshold.
+The action runs `mix test --cover` and parses the output. On pull requests it also posts (or updates) a single comment with the test summary and coverage table. The job fails if tests fail or coverage is below the threshold.
+
+## Reporting vs. failing the build
+
+These are two separate steps, on purpose:
+
+- **Post coverage comment** only reports. `report.js` always exits 0 and writes its verdict to step outputs, so a GitHub API error, a rate limit, or a missing `pull-requests: write` permission logs a warning instead of turning a green build red.
+- **Enforce tests and coverage** is the gate. It fails the job when the parsed report shows failing tests or coverage below the threshold, or when `mix test` exited non-zero for any reason other than the project's own coverage threshold.
+
+Checking the parsed report matters because `mix test --cover` exits `3` when the *project's* threshold isn't met even if tests also failed — so the exit code alone would hide the test failures.
+
+If the log can't be found or parsed, the step warns and the job falls back to the `mix test` exit code.
 
 ## Inputs
 

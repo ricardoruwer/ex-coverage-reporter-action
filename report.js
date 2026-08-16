@@ -4,6 +4,11 @@
  * with truncated coverage table to stay under GitHub's 65536-char limit,
  * and posts/updates the comment via GitHub API.
  *
+ * This script only reports: it always exits 0. The pass/fail verdict is written
+ * to $GITHUB_OUTPUT (parsed, tests_success, coverage_success, total_failures,
+ * total_coverage) and enforced by a separate step in action.yml, so a GitHub API
+ * hiccup or a missing permission can never turn a green build red.
+ *
  * Env: GITHUB_TOKEN, GITHUB_REPOSITORY, ISSUE_NUMBER, COVERAGE_THRESHOLD (default 80)
  */
 
@@ -113,6 +118,17 @@ ${truncated}
   return { body, testsSuccess, coverageSuccess };
 }
 
+function warn(message) {
+  console.log(`::warning::${message}`);
+}
+
+function setOutput(name, value) {
+  const file = process.env.GITHUB_OUTPUT;
+  if (!file) return;
+
+  fs.appendFileSync(file, `${name}=${value}\n`);
+}
+
 function ghRequest(method, path, body, token) {
   const url = new URL(path, "https://api.github.com");
   const opts = {
@@ -157,69 +173,83 @@ function ghRequest(method, path, body, token) {
   });
 }
 
-async function main() {
+async function postComment(body) {
   const token = process.env.GITHUB_TOKEN;
   const repo = process.env.GITHUB_REPOSITORY;
   const issueNumber = process.env.ISSUE_NUMBER;
-  const threshold = parseInt(process.env.COVERAGE_THRESHOLD || "80", 10);
 
+  // No PR in context (a push build, for instance) — there is nothing to comment on.
   if (!token || !repo || !issueNumber) {
-    console.error("Missing GITHUB_TOKEN, GITHUB_REPOSITORY, or ISSUE_NUMBER");
-    process.exit(1);
+    console.log("No PR comment context; skipping the coverage comment.");
+    return;
   }
 
+  const [owner, repoName] = repo.split("/");
+
+  try {
+    const comments = await ghRequest(
+      "GET",
+      `/repos/${owner}/${repoName}/issues/${issueNumber}/comments`,
+      null,
+      token,
+    );
+
+    const existing = Array.isArray(comments)
+      ? comments.find((c) => c.body && c.body.includes("### Tests summary"))
+      : null;
+
+    if (existing) {
+      await ghRequest(
+        "PATCH",
+        `/repos/${owner}/${repoName}/issues/comments/${existing.id}`,
+        JSON.stringify({ body }),
+        token,
+      );
+      console.log("Updated coverage comment");
+    } else {
+      await ghRequest(
+        "POST",
+        `/repos/${owner}/${repoName}/issues/${issueNumber}/comments`,
+        JSON.stringify({ body }),
+        token,
+      );
+      console.log("Created coverage comment");
+    }
+  } catch (err) {
+    warn(`Could not post the coverage comment: ${err.message}`);
+  }
+}
+
+async function main() {
+  const threshold = parseInt(process.env.COVERAGE_THRESHOLD || "80", 10);
   const logPath = process.argv[2] || "coverage_report.log";
+
   if (!fs.existsSync(logPath)) {
-    console.error("Coverage log not found:", logPath);
-    process.exit(1);
+    warn(`Coverage log not found: ${logPath}`);
+    setOutput("parsed", "false");
+    return;
   }
 
-  const content = fs.readFileSync(logPath, "utf8");
-  const data = parseCoverageLog(content);
+  const data = parseCoverageLog(fs.readFileSync(logPath, "utf8"));
   if (!data) {
-    console.error("Could not parse coverage report");
-    process.exit(1);
+    warn(`Could not parse the coverage report in ${logPath}`);
+    setOutput("parsed", "false");
+    return;
   }
 
   const { body, testsSuccess, coverageSuccess } = buildComment(data, threshold);
 
-  const [owner, repoName] = repo.split("/");
+  // Write the verdict before commenting: the enforcing step needs it even when
+  // the GitHub API call below goes wrong.
+  setOutput("parsed", "true");
+  setOutput("tests_success", String(testsSuccess));
+  setOutput("coverage_success", String(coverageSuccess));
+  setOutput("total_failures", String(data.totalFailures));
+  setOutput("total_coverage", String(data.totalCoverage));
 
-  const comments = await ghRequest(
-    "GET",
-    `/repos/${owner}/${repoName}/issues/${issueNumber}/comments`,
-    null,
-    token,
-  );
-
-  const existing = Array.isArray(comments)
-    ? comments.find((c) => c.body && c.body.includes("### Tests summary"))
-    : null;
-
-  if (existing) {
-    await ghRequest(
-      "PATCH",
-      `/repos/${owner}/${repoName}/issues/comments/${existing.id}`,
-      JSON.stringify({ body }),
-      token,
-    );
-    console.log("Updated coverage comment");
-  } else {
-    await ghRequest(
-      "POST",
-      `/repos/${owner}/${repoName}/issues/${issueNumber}/comments`,
-      JSON.stringify({ body }),
-      token,
-    );
-    console.log("Created coverage comment");
-  }
-
-  if (!testsSuccess || !coverageSuccess) {
-    process.exit(1);
-  }
+  await postComment(body);
 }
 
 main().catch((err) => {
-  console.error(err.message);
-  process.exit(1);
+  warn(`Coverage reporter failed: ${err.message}`);
 });

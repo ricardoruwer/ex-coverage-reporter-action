@@ -41,21 +41,61 @@ runs:
           echo "exitcode=0" >> "$GITHUB_OUTPUT"
         else
           MIX_EXIT=$?
-          # Exit 3 = coverage threshold not met (project's mix.exs). report.js enforces our threshold.
+          # Exit 3 = coverage threshold not met (project's mix.exs). The enforcing step below
+          # applies our own threshold instead, so 3 is not a failure on its own here.
           echo "exitcode=$([ "$MIX_EXIT" = "3" ] && echo 0 || echo $MIX_EXIT)" >> "$GITHUB_OUTPUT"
         fi
 
+    # Reporting only: report.js exits 0 no matter what and writes its verdict to
+    # this step's outputs. Whether the build passes is decided in the next step,
+    # so a GitHub API error or a missing comment permission never blocks CI.
     - name: Post coverage comment
-      if: steps.pr.outputs.number != ''
+      id: report
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         GITHUB_REPOSITORY: ${{ github.repository }}
         ISSUE_NUMBER: ${{ steps.pr.outputs.number }}
         COVERAGE_THRESHOLD: ${{ inputs.coverage-threshold }}
-      run: node "$GITHUB_ACTION_PATH/report.js" coverage_report.log
       shell: bash
+      run: |
+        node "$GITHUB_ACTION_PATH/report.js" coverage_report.log ||
+          echo "::warning::Coverage reporter crashed; falling back to the mix exit code."
 
-    - name: Fail if tests failed (no PR comment context)
-      if: steps.pr.outputs.number == '' && steps.mix.outputs.exitcode != '0'
+    - name: Enforce tests and coverage
       shell: bash
-      run: exit ${{ steps.mix.outputs.exitcode }}
+      env:
+        MIX_EXIT: ${{ steps.mix.outputs.exitcode }}
+        PARSED: ${{ steps.report.outputs.parsed }}
+        TESTS_OK: ${{ steps.report.outputs.tests_success }}
+        COVERAGE_OK: ${{ steps.report.outputs.coverage_success }}
+        TOTAL_FAILURES: ${{ steps.report.outputs.total_failures }}
+        TOTAL_COVERAGE: ${{ steps.report.outputs.total_coverage }}
+        THRESHOLD: ${{ inputs.coverage-threshold }}
+      run: |
+        status=0
+
+        if [ "$PARSED" = "true" ]; then
+          if [ "$TESTS_OK" != "true" ]; then
+            echo "::error::$TOTAL_FAILURES failing test(s)."
+            status=1
+          fi
+
+          if [ "$COVERAGE_OK" != "true" ]; then
+            echo "::error::Coverage ${TOTAL_COVERAGE}% is below the ${THRESHOLD}% threshold."
+            status=1
+          fi
+        else
+          echo "::warning::No parsed report; relying on the mix exit code alone."
+        fi
+
+        # Exit 3 was already mapped to 0 above (the project's own threshold, not
+        # ours). Any other non-zero mix exit still fails the build, and it is the
+        # only signal left when the report could not be parsed. It is not enough
+        # on its own: mix reports 3 when the project threshold is missed even if
+        # tests also failed, which is why the parsed verdict is checked too.
+        if [ -n "$MIX_EXIT" ] && [ "$MIX_EXIT" != "0" ]; then
+          echo "::error::mix test exited with $MIX_EXIT."
+          status=1
+        fi
+
+        exit $status
