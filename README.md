@@ -19,7 +19,7 @@ jobs:
           otp-version: '26.0'
 
       - name: Run tests & coverage
-        uses: ricardoruwer/ex-coverage-reporter-action@v1
+        uses: ricardoruwer/ex-coverage-reporter-action@v2
         with:
           github-token: ${{ github.token }}
           coverage-threshold: 80
@@ -55,7 +55,19 @@ If the log can't be found or parsed, the step warns and the job falls back to th
 
 The **action’s** `coverage-threshold` is what decides whether the CI step fails. If your project has a different threshold in `mix.exs` (e.g. `test_coverage: [threshold: 90]`), `mix test --cover` may exit with code 3 when that project threshold isn’t met. This action treats that exit code as non-fatal and still posts the comment; it only fails the job when coverage is below the threshold you set in the action (e.g. 80%). So you can use a lower (or higher) threshold in the action than in the project.
 
+## Versions
+
+Pin `@v2`. Upgrading from `v1` needs no workflow changes beyond the tag.
+
+| Tag | Behavior |
+|-----|----------|
+| `v2` | Commenting and the pass/fail gate are separate steps. A GitHub API error while commenting warns and lets the build through on its real verdict; failing tests and low coverage still fail the job, in a step named after what it checks. |
+| `v1` | A single step both commented and decided the build. Any failure to post the comment failed the job, and a real test failure was reported as a bare `exit code 1` on the commenting step. |
+
 ## Publishing
 
-1. Create a git tag (e.g. `v1`) and push it.
-2. Other repos can pin with `ricardoruwer/ex-coverage-reporter-action@v1` or `@main` for the latest.
+1. Commit to `main` and push.
+2. Tag the release and push the tag: `git tag v2 && git push origin v2`.
+3. Other repos pin with `ricardoruwer/ex-coverage-reporter-action@v2`, or `@main` to track the latest.
+
+Bumping the major tag (`v1` → `v2`) means consumers have to update their workflow to pick the new code up. For a fix that every consumer should get right away, move the existing major tag instead: `git tag -f v2 && git push origin v2 --force`.
