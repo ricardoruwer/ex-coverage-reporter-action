@@ -76,7 +76,7 @@ runs:
 
         if [ "$PARSED" = "true" ]; then
           if [ "$TESTS_OK" != "true" ]; then
-            echo "::error::$TOTAL_FAILURES failing test(s)."
+            echo "::error::$TOTAL_FAILURES failing test(s) — see the per-test annotations, the PR comment, and the job summary for the names and reasons."
             status=1
           fi
 

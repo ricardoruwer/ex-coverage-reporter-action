@@ -27,6 +27,16 @@ jobs:
 
 The action runs `mix test --cover` and parses the output. On pull requests it also posts (or updates) a single comment with the test summary and coverage table. The job fails if tests fail or coverage is below the threshold.
 
+When tests fail, the action names them: each failing test becomes a GitHub error annotation (rendered inline on the file, with the test's location and reason), the PR comment gets a **Failing tests** section with the reproduced ExUnit block, and the same summary is written to the job summary — so a failure no longer shows up as just a count.
+
+## Development
+
+`report.js` has no runtime dependencies. Its parsing and comment-building are covered by tests (Node's built-in runner, no install needed):
+
+```bash
+node --test
+```
+
 ## Reporting vs. failing the build
 
 These are two separate steps, on purpose:
