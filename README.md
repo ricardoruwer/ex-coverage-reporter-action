@@ -23,9 +23,11 @@ jobs:
         with:
           github-token: ${{ github.token }}
           coverage-threshold: 80
+          # Optional: fail on Elixir test-file compilation warnings
+          # warnings-as-errors: true
 ```
 
-The action runs `mix test --cover` and parses the output. On pull requests it also posts (or updates) a single comment with the test summary and coverage table. The job fails if tests fail or coverage is below the threshold.
+The action runs `mix test --cover` (and optionally `--warnings-as-errors`) and parses the output. On pull requests it also posts (or updates) a single comment with the test summary and coverage table. The job fails if tests fail, coverage is below the threshold, or (when enabled) the suite exits non-zero because of compilation warnings.
 
 When tests fail, the action names them: each failing test becomes a GitHub error annotation (rendered inline on the file, with the test's location and reason), the PR comment gets a **Failing tests** section with the reproduced ExUnit block, and the same summary is written to the job summary — so a failure no longer shows up as just a count.
 
@@ -55,6 +57,7 @@ If the log can't be found or parsed, the step warns and the job falls back to th
 | `github-token` | Yes | - | Token for GitHub API (use `${{ github.token }}`) |
 | `coverage-threshold` | No | `80` | Minimum coverage percentage |
 | `issue-number` | No | from event | PR/issue number for the comment (auto-detected on `pull_request` events) |
+| `warnings-as-errors` | No | `false` | When `true`, runs `mix test --cover --warnings-as-errors` and fails the job if mix exits non-zero (including warnings-only runs, which Elixir reports as exit `1`) |
 
 ## Requirements
 
@@ -63,7 +66,9 @@ If the log can't be found or parsed, the step warns and the job falls back to th
 
 ## Threshold behavior
 
-The **action’s** `coverage-threshold` is what decides whether the CI step fails. If your project has a different threshold in `mix.exs` (e.g. `test_coverage: [threshold: 90]`), `mix test --cover` may exit with code 3 when that project threshold isn’t met. This action treats that exit code as non-fatal and still posts the comment; it only fails the job when coverage is below the threshold you set in the action (e.g. 80%). So you can use a lower (or higher) threshold in the action than in the project.
+The **action’s** `coverage-threshold` is what decides whether the CI step fails for coverage. If your project has a different threshold in `mix.exs`, `mix test --cover` may exit non-zero when that project threshold isn’t met. For historical compatibility this action soft-passes mix exit `3` when `warnings-as-errors` is **off** (some setups used `3` for the project cover gate); the action still fails the job when parsed coverage is below *its* threshold (e.g. 80%).
+
+Note: Elixir’s built-in cover summary typically exits **`1`** when below the project threshold, and `--warnings-as-errors` also uses **`1`** when tests otherwise pass (or **`3`** when tests fail *and* there are warnings). With `warnings-as-errors: true`, exit `3` is **not** soft-passed, so “failures + warnings” cannot be mistaken for a coverage-only soft-pass.
 
 ## Versions
 
