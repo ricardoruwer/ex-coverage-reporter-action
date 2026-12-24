@@ -15,6 +15,10 @@ inputs:
   issue-number:
     description: "PR/issue number for the comment (default: from pull_request event)"
     required: false
+  warnings-as-errors:
+    description: "Pass --warnings-as-errors to mix test (fail the job on test-file compilation warnings)"
+    required: false
+    default: "false"
 
 runs:
   using: "composite"
@@ -35,15 +39,31 @@ runs:
     - name: Run mix test with coverage
       id: mix
       shell: bash
+      env:
+        WARNINGS_AS_ERRORS: ${{ inputs.warnings-as-errors }}
       run: |
+        MIX_CMD=(mix test --cover)
+        if [ "$WARNINGS_AS_ERRORS" = "true" ]; then
+          MIX_CMD+=(--warnings-as-errors)
+        fi
+
+        # pipefail so mix's exit status is not lost to tee.
         set +e
-        if mix test --cover 2>&1 | tee coverage_report.log; then
+        set -o pipefail
+        "${MIX_CMD[@]}" 2>&1 | tee coverage_report.log
+        MIX_EXIT=$?
+        set +o pipefail
+
+        if [ "$MIX_EXIT" = "0" ]; then
+          echo "exitcode=0" >> "$GITHUB_OUTPUT"
+        elif [ "$WARNINGS_AS_ERRORS" != "true" ] && [ "$MIX_EXIT" = "3" ]; then
+          # Legacy soft-pass: some setups used exit 3 for the *project* cover
+          # threshold. The action's own threshold is enforced later via report.js.
+          # When warnings-as-errors is on, Elixir uses exit 3 for
+          # "test failures + warnings" — do not soft-pass that.
           echo "exitcode=0" >> "$GITHUB_OUTPUT"
         else
-          MIX_EXIT=$?
-          # Exit 3 = coverage threshold not met (project's mix.exs). The enforcing step below
-          # applies our own threshold instead, so 3 is not a failure on its own here.
-          echo "exitcode=$([ "$MIX_EXIT" = "3" ] && echo 0 || echo $MIX_EXIT)" >> "$GITHUB_OUTPUT"
+          echo "exitcode=$MIX_EXIT" >> "$GITHUB_OUTPUT"
         fi
 
     # Reporting only: report.js exits 0 no matter what and writes its verdict to
@@ -71,6 +91,7 @@ runs:
         TOTAL_FAILURES: ${{ steps.report.outputs.total_failures }}
         TOTAL_COVERAGE: ${{ steps.report.outputs.total_coverage }}
         THRESHOLD: ${{ inputs.coverage-threshold }}
+        WARNINGS_AS_ERRORS: ${{ inputs.warnings-as-errors }}
       run: |
         status=0
 
@@ -88,13 +109,15 @@ runs:
           echo "::warning::No parsed report; relying on the mix exit code alone."
         fi
 
-        # Exit 3 was already mapped to 0 above (the project's own threshold, not
-        # ours). Any other non-zero mix exit still fails the build, and it is the
-        # only signal left when the report could not be parsed. It is not enough
-        # on its own: mix reports 3 when the project threshold is missed even if
-        # tests also failed, which is why the parsed verdict is checked too.
+        # Non-zero mix exit fails the build (after the optional exit-3 soft-pass
+        # above). With warnings-as-errors, a warnings-only run exits 1 and is
+        # caught here even when the coverage report parses as green.
         if [ -n "$MIX_EXIT" ] && [ "$MIX_EXIT" != "0" ]; then
-          echo "::error::mix test exited with $MIX_EXIT."
+          if [ "$WARNINGS_AS_ERRORS" = "true" ]; then
+            echo "::error::mix test exited with $MIX_EXIT (warnings-as-errors is enabled; compilation warnings fail the job)."
+          else
+            echo "::error::mix test exited with $MIX_EXIT."
+          fi
           status=1
         fi
 
